@@ -249,35 +249,52 @@ class ImageZoomTest(FeaturesTestCase):
         self.viewer.zoom_fit()
         self.assertEqual(factors[-2:], [1.0, -1.0])
 
+    def send_wheel(self, watched, modifiers, angle_delta=QPoint(0, 120)):
+        position = QPointF(100, 100)
+        event = QWheelEvent(
+            position, position, QPoint(), angle_delta,
+            Qt.MouseButton.NoButton, modifiers,
+            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(watched, event)
+        self.app.processEvents()
+
     def test_ctrl_wheel_zooms_around_the_cursor(self):
         self.viewer.zoom_original()
         self.app.processEvents()
         before = self.label.zoom_factor
-        position = QPointF(100, 100)
-        event = QWheelEvent(
-            position, position, QPoint(), QPoint(0, 120),
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.ControlModifier,
-            Qt.ScrollPhase.NoScrollPhase, False)
-        handled = self.viewer.eventFilter(
-            self.viewer.scroll_area.viewport(), event)
-        self.assertTrue(handled)
+        self.send_wheel(
+            self.viewer.scroll_area.viewport(),
+            Qt.KeyboardModifier.ControlModifier)
         self.assertGreater(self.label.zoom_factor, before)
 
-    def test_wheel_without_ctrl_does_not_zoom(self):
+    def test_meta_wheel_zooms_too(self):
+        # On macOS the Control key is reported as the Meta modifier.
         self.viewer.zoom_original()
         self.app.processEvents()
         before = self.label.zoom_factor
-        position = QPointF(100, 100)
-        event = QWheelEvent(
-            position, position, QPoint(), QPoint(0, 120),
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.NoModifier,
-            Qt.ScrollPhase.NoScrollPhase, False)
-        handled = self.viewer.eventFilter(
-            self.viewer.scroll_area.viewport(), event)
-        self.assertFalse(handled)
+        self.send_wheel(
+            self.viewer.image_label, Qt.KeyboardModifier.MetaModifier)
+        self.assertGreater(self.label.zoom_factor, before)
+
+    def test_plain_wheel_pans_instead_of_zooming(self):
+        self.viewer.zoom_original()
+        for _ in range(2):
+            self.viewer.zoom_in()
+        self.app.processEvents()
+        vertical_bar = self.viewer.scroll_area.verticalScrollBar()
+        vertical_bar.setValue(0)
+        before = self.label.zoom_factor
+        self.send_wheel(
+            self.viewer.scroll_area.viewport(),
+            Qt.KeyboardModifier.NoModifier, QPoint(0, -120))
         self.assertEqual(self.label.zoom_factor, before)
+        self.assertGreater(vertical_bar.value(), 0)
+        # The wheel also pans when it is delivered to the image label.
+        value = vertical_bar.value()
+        self.send_wheel(
+            self.viewer.image_label,
+            Qt.KeyboardModifier.NoModifier, QPoint(0, -120))
+        self.assertGreater(vertical_bar.value(), value)
 
     def test_middle_click_toggles_the_fit_and_original_size(self):
         position = QPointF(100, 100)
@@ -308,18 +325,25 @@ class ImageZoomTest(FeaturesTestCase):
                 event_type, QPointF(position), QPointF(position), button,
                 buttons, Qt.KeyboardModifier.NoModifier)
 
+        press_position = QPoint(400, 300)
+        viewport_start = self.label.mapTo(
+            self.viewer.scroll_area.viewport(), press_position)
+        end_position = viewport_start - QPoint(100, 100)
         press = mouse_event(
-            QMouseEvent.Type.MouseButtonPress, QPoint(400, 300),
+            QMouseEvent.Type.MouseButtonPress, press_position,
             Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
         move = mouse_event(
-            QMouseEvent.Type.MouseMove, QPoint(300, 200),
+            QMouseEvent.Type.MouseMove, end_position,
             Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
         release = mouse_event(
-            QMouseEvent.Type.MouseButtonRelease, QPoint(300, 200),
+            QMouseEvent.Type.MouseButtonRelease, end_position,
             Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
-        self.viewer.eventFilter(self.label, press)
-        self.viewer.eventFilter(self.label, move)
-        self.viewer.eventFilter(self.label, release)
+        # The press is handled by the label, the move and release may be
+        # delivered to the viewport after the press is ignored by the label.
+        QApplication.sendEvent(self.label, press)
+        QApplication.sendEvent(self.viewer.scroll_area.viewport(), move)
+        QApplication.sendEvent(self.viewer.scroll_area.viewport(), release)
+        self.app.processEvents()
         self.assertGreater(horizontal_bar.value(), 0)
         self.assertGreater(vertical_bar.value(), 0)
 

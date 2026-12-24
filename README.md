@@ -419,7 +419,8 @@ You can nest parentheses and operators to create arbitrarily complex filters.
 - Focus the `Search Tags` box: `Alt`+`S`
 - Focus the `Start Tagging` button: `Alt`+`C`
 - Search for text in all tags: `Ctrl`+`F`
-- Zoom the image: `Ctrl`+mouse wheel (drag to pan)
+- Zoom the image: `Ctrl`/`Cmd`+mouse wheel, pinch, or the toolbar
+  (plain wheel scrolls, drag to pan)
 - Toggle the image between original size and fit: middle click
 
 ### Images pane

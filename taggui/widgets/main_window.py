@@ -104,10 +104,12 @@ class MainWindow(QMainWindow):
         self.addToolBar(self.toolbar)
         self.zoom_fit_best_action = QAction('Zoom to fit', self)
         self.zoom_fit_best_action.setCheckable(True)
-        self.zoom_fit_best_action.setToolTip('Zoom to fit (Ctrl+wheel)')
+        self.zoom_fit_best_action.setToolTip(
+            'Zoom to fit (Ctrl/Cmd+wheel or pinch)')
         self.toolbar.addAction(self.zoom_fit_best_action)
         self.zoom_in_action = QAction('Zoom in', self)
-        self.zoom_in_action.setToolTip('Zoom in (Ctrl+wheel up)')
+        self.zoom_in_action.setToolTip(
+            'Zoom in (Ctrl/Cmd+wheel up or pinch)')
         self.toolbar.addAction(self.zoom_in_action)
         self.zoom_original_action = QAction('Original size', self)
         self.zoom_original_action.setCheckable(True)
@@ -115,7 +117,8 @@ class MainWindow(QMainWindow):
             'Original size (middle click)')
         self.toolbar.addAction(self.zoom_original_action)
         self.zoom_out_action = QAction('Zoom out', self)
-        self.zoom_out_action.setToolTip('Zoom out (Ctrl+wheel down)')
+        self.zoom_out_action.setToolTip(
+            'Zoom out (Ctrl/Cmd+wheel down or pinch)')
         self.toolbar.addAction(self.zoom_out_action)
         self.toolbar.addSeparator()
         self.image_list = ImageList(self.proxy_image_list_model,
