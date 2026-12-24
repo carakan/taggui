@@ -1,17 +1,21 @@
 from PySide6.QtCore import (QItemSelectionModel, QModelIndex, QStringListModel,
                             QTimer, Qt, Signal, Slot)
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import (QAbstractItemView, QCompleter, QDockWidget,
-                               QLabel, QLineEdit, QListView, QMessageBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCompleter,
+                               QDialog, QDockWidget, QLabel, QLineEdit,
+                               QListView, QMenu, QMessageBox, QVBoxLayout,
+                               QWidget)
 
+from dialogs.rename_tag_dialog import RenameTagDialog
+from models.image_list_model import ImageListModel, Scope
 from models.proxy_image_list_model import ProxyImageListModel
 from models.tag_counter_model import TagCounterModel
 from utils.image import Image
 from utils.settings import DEFAULT_SETTINGS, get_settings
 from utils.token_counter import TokenCounter
 from utils.text_edit_item_delegate import TextEditItemDelegate
-from utils.utils import get_confirmation_dialog_reply
+from utils.utils import (get_confirmation_dialog_reply, list_with_and,
+                         pluralize)
 from widgets.image_list import ImageList
 
 MAX_TOKEN_COUNT = 75
@@ -92,15 +96,93 @@ class TagInputBox(QLineEdit):
 
 
 class ImageTagsList(QListView):
-    def __init__(self, image_tag_list_model: QStringListModel):
+    def __init__(self, image_tag_list_model: QStringListModel,
+                 image_list_model: ImageListModel):
         super().__init__()
         self.image_tag_list_model = image_tag_list_model
+        self.image_list_model = image_list_model
         self.setModel(self.image_tag_list_model)
         self.setItemDelegate(TextEditItemDelegate(self))
         self.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setWordWrap(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+
+    def contextMenuEvent(self, event: QContextMenuEvent):
+        index = self.indexAt(event.pos())
+        if not index.isValid():
+            return
+        if not self.selectionModel().isSelected(index):
+            self.select_tag(index.row())
+        self.show_tag_menu(event.globalPos())
+
+    def get_selected_tags(self):
+        string_list = self.image_tag_list_model.stringList()
+        return [string_list[index.row()] for index in self.selectedIndexes()
+                if index.row() < len(string_list)]
+
+    def create_tag_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.addAction('Copy Tag to Clipboard', self.copy_selected_tags)
+        menu.addAction('Delete Tag from Photo',
+                       self.delete_selected_tags_from_photo)
+        menu.addAction('Delete Tag Globally',
+                       self.delete_selected_tags_globally)
+        menu.addAction('Edit Tag Name...', self.edit_selected_tags)
+        return menu
+
+    def show_tag_menu(self, global_pos):
+        self.create_tag_menu().exec(global_pos)
+
+    def copy_selected_tags(self):
+        tags = self.get_selected_tags()
+        QApplication.clipboard().setText('\n'.join(tags))
+
+    def delete_selected_tags_from_photo(self):
+        rows = {index.row() for index in self.selectedIndexes()}
+        if not rows:
+            return
+        remaining = [tag for i, tag
+                     in enumerate(self.image_tag_list_model.stringList())
+                     if i not in rows]
+        self.image_tag_list_model.setStringList(remaining)
+        remaining_row_count = self.image_tag_list_model.rowCount()
+        if not remaining_row_count:
+            return
+        next_row = min(rows)
+        if next_row >= remaining_row_count:
+            next_row = remaining_row_count - 1
+        self.select_tag(next_row)
+
+    def delete_selected_tags_globally(self):
+        tags = self.get_selected_tags()
+        if not tags:
+            return
+        if len(tags) < 10:
+            quoted_tags = [f'"{tag}"' for tag in tags]
+            question = (f'Delete {pluralize("tag", len(tags))} '
+                        f'{list_with_and(quoted_tags)} from all images?')
+        else:
+            question = (f'Delete {len(tags)} tags from all images?')
+        reply = get_confirmation_dialog_reply(
+            title=f'Delete {pluralize("Tag", len(tags))}', question=question)
+        if reply == QMessageBox.StandardButton.Yes:
+            self.image_list_model.delete_tags(tags, Scope.ALL_IMAGES)
+
+    def edit_selected_tags(self):
+        old_tags = self.get_selected_tags()
+        if not old_tags:
+            return
+        dialog = RenameTagDialog(
+            self, old_tags,
+            scope_options=[Scope.SELECTED_IMAGES, Scope.ALL_IMAGES])
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_tag = dialog.get_new_name()
+        scope = dialog.get_scope()
+        if not new_tag:
+            return
+        self.image_list_model.rename_tags(old_tags, new_tag, scope)
 
     def keyPressEvent(self, event: QKeyEvent):
         """
@@ -136,7 +218,8 @@ class ImageTagsList(QListView):
 class ImageTagsEditor(QDockWidget):
     def __init__(self, proxy_image_list_model: ProxyImageListModel,
                  tag_counter_model: TagCounterModel,
-                 image_tag_list_model: QStringListModel, image_list: ImageList,
+                 image_tag_list_model: QStringListModel,
+                 image_list_model: ImageListModel, image_list: ImageList,
                  tokenizer: TokenCounter, tag_separator: str):
         super().__init__()
         self.proxy_image_list_model = proxy_image_list_model
@@ -153,7 +236,8 @@ class ImageTagsEditor(QDockWidget):
         self.tag_input_box = TagInputBox(self.image_tag_list_model,
                                          tag_counter_model, image_list,
                                          tag_separator)
-        self.image_tags_list = ImageTagsList(self.image_tag_list_model)
+        self.image_tags_list = ImageTagsList(self.image_tag_list_model,
+                                             image_list_model)
         self.token_count_label = QLabel()
         # A container widget is required to use a layout with a `QDockWidget`.
         container = QWidget()

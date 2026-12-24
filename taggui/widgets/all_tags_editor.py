@@ -2,11 +2,14 @@ from enum import Enum
 
 from PySide6.QtCore import (QItemSelection, QItemSelectionModel, Qt, Signal,
                             Slot)
-from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import (QAbstractItemView, QDockWidget, QHBoxLayout,
-                               QLabel, QLineEdit, QListView, QMessageBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QMouseEvent
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
+                               QDockWidget, QHBoxLayout, QLabel, QLineEdit,
+                               QListView, QMenu, QMessageBox, QVBoxLayout,
+                               QWidget)
 
+from dialogs.rename_tag_dialog import RenameTagDialog
+from models.image_list_model import Scope
 from models.proxy_tag_counter_model import ProxyTagCounterModel
 from models.tag_counter_model import TagCounterModel
 from utils.big_widgets import TallPushButton
@@ -32,7 +35,8 @@ class ClickAction(str, Enum):
 class AllTagsList(QListView):
     image_list_filter_requested = Signal(str)
     tag_addition_requested = Signal(str)
-    tags_deletion_requested = Signal(list)
+    tags_deletion_requested = Signal(list, str)
+    tag_rename_requested = Signal(list, str, str)
 
     def __init__(self, proxy_tag_counter_model: ProxyTagCounterModel,
                  all_tags_editor: 'AllTagsEditor'):
@@ -48,13 +52,92 @@ class AllTagsList(QListView):
             self.handle_selection_change)
 
     def mousePressEvent(self, event: QMouseEvent):
-        click_action = (self.all_tags_editor.click_action_combo_box
-                        .currentText())
-        if click_action == ClickAction.ADD_TO_SELECTED:
-            index = self.indexAt(event.pos())
-            tag = index.data(Qt.ItemDataRole.EditRole)
-            self.tag_addition_requested.emit(tag)
+        if event.button() == Qt.MouseButton.LeftButton:
+            click_action = (self.all_tags_editor.click_action_combo_box
+                            .currentText())
+            if click_action == ClickAction.ADD_TO_SELECTED:
+                index = self.indexAt(event.pos())
+                tag = index.data(Qt.ItemDataRole.EditRole)
+                self.tag_addition_requested.emit(tag)
         super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event: QContextMenuEvent):
+        index = self.indexAt(event.pos())
+        if not index.isValid():
+            return
+        if not self.selectionModel().isSelected(index):
+            self.setCurrentIndex(index)
+            self.selectionModel().select(
+                index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        self.show_tag_menu(event.globalPos())
+
+    def get_selected_tags(self):
+        tags = []
+        for selected_index in self.selectedIndexes():
+            tag, _ = selected_index.data(Qt.ItemDataRole.UserRole)
+            tags.append(tag)
+        return tags
+
+    def get_selected_tags_and_count(self):
+        tags = []
+        tags_count = 0
+        for selected_index in self.selectedIndexes():
+            tag, tag_count = selected_index.data(Qt.ItemDataRole.UserRole)
+            tags.append(tag)
+            tags_count += tag_count
+        return tags, tags_count
+
+    def create_tag_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.addAction('Copy Tag to Clipboard', self.copy_selected_tags)
+        menu.addAction(
+            'Delete Tag from Selected Images',
+            lambda: self.delete_selected_tags(Scope.SELECTED_IMAGES))
+        menu.addAction('Delete Tag Globally',
+                       lambda: self.delete_selected_tags(Scope.ALL_IMAGES))
+        menu.addAction('Edit Tag Name...', self.edit_selected_tags)
+        return menu
+
+    def show_tag_menu(self, global_pos):
+        self.create_tag_menu().exec(global_pos)
+
+    def copy_selected_tags(self):
+        tags = self.get_selected_tags()
+        QApplication.clipboard().setText('\n'.join(tags))
+
+    def delete_selected_tags(self, scope: Scope | str = Scope.ALL_IMAGES):
+        tags, tags_count = self.get_selected_tags_and_count()
+        if not tags:
+            return
+        question = (f'Delete {tags_count} {pluralize("instance", tags_count)} '
+                    f'of ')
+        if len(tags) < 10:
+            quoted_tags = [f'"{tag}"' for tag in tags]
+            question += (f'{pluralize("tag", len(tags))} '
+                         f'{list_with_and(quoted_tags)}')
+        else:
+            question += f'{len(tags)} tags'
+        question += f' in {str(scope).lower()}?'
+        reply = get_confirmation_dialog_reply(
+            title=f'Delete {pluralize("Tag", len(tags))}', question=question)
+        if reply == QMessageBox.StandardButton.Yes:
+            self.tags_deletion_requested.emit(tags, scope)
+
+    def edit_selected_tags(self):
+        old_tags = self.get_selected_tags()
+        if not old_tags:
+            return
+        dialog = RenameTagDialog(self, old_tags,
+                                 scope_options=[Scope.ALL_IMAGES,
+                                                Scope.FILTERED_IMAGES,
+                                                Scope.SELECTED_IMAGES])
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_tag = dialog.get_new_name()
+        scope = dialog.get_scope()
+        if not new_tag:
+            return
+        self.tag_rename_requested.emit(old_tags, new_tag, scope)
 
     def keyPressEvent(self, event: QKeyEvent):
         """
@@ -64,27 +147,7 @@ class AllTagsList(QListView):
         if event.key() not in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             super().keyPressEvent(event)
             return
-        selected_indices = self.selectedIndexes()
-        if not selected_indices:
-            return
-        tags = []
-        tags_count = 0
-        for selected_index in selected_indices:
-            tag, tag_count = selected_index.data(Qt.ItemDataRole.UserRole)
-            tags.append(tag)
-            tags_count += tag_count
-        question = (f'Delete {tags_count} {pluralize("instance", tags_count)} '
-                    f'of ')
-        if len(tags) < 10:
-            quoted_tags = [f'"{tag}"' for tag in tags]
-            question += (f'{pluralize("tag", len(tags))} '
-                         f'{list_with_and(quoted_tags)}?')
-        else:
-            question += f'{len(tags)} tags?'
-        reply = get_confirmation_dialog_reply(
-            title=f'Delete {pluralize("Tag", len(tags))}', question=question)
-        if reply == QMessageBox.StandardButton.Yes:
-            self.tags_deletion_requested.emit(tags)
+        self.delete_selected_tags(Scope.ALL_IMAGES)
 
     def handle_selection_change(self, selected: QItemSelection, _):
         click_action = (self.all_tags_editor.click_action_combo_box

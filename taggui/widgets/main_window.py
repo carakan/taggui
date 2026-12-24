@@ -90,8 +90,8 @@ class MainWindow(QMainWindow):
                            self.image_list)
         self.image_tags_editor = ImageTagsEditor(
             self.proxy_image_list_model, self.tag_counter_model,
-            self.image_tag_list_model, self.image_list, tokenizer,
-            tag_separator)
+            self.image_tag_list_model, self.image_list_model, self.image_list,
+            tokenizer, tag_separator)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
                            self.image_tags_editor)
         self.all_tags_editor = AllTagsEditor(self.tag_counter_model)
@@ -691,9 +691,13 @@ class MainWindow(QMainWindow):
         self.all_tags_editor.all_tags_list.tag_addition_requested.connect(
             self.add_tag_to_selected_images)
         self.all_tags_editor.all_tags_list.tags_deletion_requested.connect(
-            self.image_list_model.delete_tags)
+            lambda tags, scope: self.image_list_model.delete_tags(
+                tags, scope=scope, use_regex=False))
         self.all_tags_editor.all_tags_list.tags_deletion_requested.connect(
             self.image_list.filter_line_edit.clear)
+        self.all_tags_editor.all_tags_list.tag_rename_requested.connect(
+            lambda old_tags, new_tag, scope: self.image_list_model.rename_tags(
+                old_tags, new_tag, scope=scope, use_regex=False))
         self.all_tags_editor.visibilityChanged.connect(
             lambda: self.toggle_all_tags_editor_action.setChecked(
                 self.all_tags_editor.isVisible()))
