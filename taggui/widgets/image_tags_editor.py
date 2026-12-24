@@ -102,11 +102,17 @@ class ImageTagsList(QListView):
         self.image_tag_list_model = image_tag_list_model
         self.image_list_model = image_list_model
         self.setModel(self.image_tag_list_model)
-        self.setItemDelegate(TextEditItemDelegate(self))
+        self.delegate = TextEditItemDelegate(self)
+        self.setItemDelegate(self.delegate)
         self.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setWordWrap(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+
+    def set_highlight_text(self, text: str | None):
+        """Set the text that is highlighted in the displayed tags."""
+        self.delegate.highlight_text = text
+        self.viewport().update()
 
     def contextMenuEvent(self, event: QContextMenuEvent):
         index = self.indexAt(event.pos())
@@ -271,6 +277,10 @@ class ImageTagsEditor(QDockWidget):
             self.token_count_label.setStyleSheet('')
         self.token_count_label.setText(f'{caption_token_count} / '
                                        f'{MAX_TOKEN_COUNT} Tokens')
+
+    def set_highlight_text(self, text: str | None):
+        """Set the text that is highlighted in the displayed tags."""
+        self.image_tags_list.set_highlight_text(text)
 
     @Slot()
     def select_first_tag(self):

@@ -43,7 +43,8 @@ class AllTagsList(QListView):
         super().__init__()
         self.setModel(proxy_tag_counter_model)
         self.all_tags_editor = all_tags_editor
-        self.setItemDelegate(TextEditItemDelegate(self))
+        self.delegate = TextEditItemDelegate(self)
+        self.setItemDelegate(self.delegate)
         self.setWordWrap(True)
         # `selectionChanged` must be used and not `currentChanged` because
         # `currentChanged` is not emitted when the same tag is deselected and
@@ -139,6 +140,11 @@ class AllTagsList(QListView):
             return
         self.tag_rename_requested.emit(old_tags, new_tag, scope)
 
+    def set_highlight_text(self, text: str | None):
+        """Set the text that is highlighted in the displayed tags."""
+        self.delegate.highlight_text = text
+        self.viewport().update()
+
     def keyPressEvent(self, event: QKeyEvent):
         """
         Delete all instances of the selected tag when the delete key or
@@ -223,6 +229,10 @@ class AllTagsEditor(QDockWidget):
             self.set_selection_mode)
         self.set_selection_mode(self.click_action_combo_box.currentText())
         self.sort_tags()
+
+    def set_highlight_text(self, text: str | None):
+        """Set the text that is highlighted in the displayed tags."""
+        self.all_tags_list.set_highlight_text(text)
 
     @Slot()
     def sort_tags(self):

@@ -418,6 +418,9 @@ You can nest parentheses and operators to create arbitrarily complex filters.
 - Focus the `Image Tags` list: `Alt`+`I`
 - Focus the `Search Tags` box: `Alt`+`S`
 - Focus the `Start Tagging` button: `Alt`+`C`
+- Search for text in all tags: `Ctrl`+`F`
+- Zoom the image: `Ctrl`+mouse wheel (drag to pan)
+- Toggle the image between original size and fit: middle click
 
 ### Images pane
 
@@ -462,4 +465,6 @@ back.
   press `F2`
 
 The `Edit` menu contains additional features for batch tag operations, such as
-`Find and Replace` (`Ctrl`+`R`) and `Batch Reorder Tags` (`Ctrl`+`B`).
+`Search in Tags` (`Ctrl`+`F`), which highlights the text in every tag list and
+adds a `search:` clause to the image filter, `Find and Replace` (`Ctrl`+`R`)
+and `Batch Reorder Tags` (`Ctrl`+`B`).

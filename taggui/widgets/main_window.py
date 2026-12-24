@@ -4,9 +4,9 @@ from pathlib import Path
 from PySide6.QtCore import QKeyCombination, QModelIndex, QTimer, QUrl, Qt, Slot
 from PySide6.QtGui import (QAction, QCloseEvent, QDesktopServices, QIcon,
                            QKeySequence, QShortcut)
-from PySide6.QtWidgets import (QApplication, QFileDialog, QMainWindow,
-                               QMenu, QMessageBox, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QInputDialog,
+                               QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QStackedWidget, QToolBar, QVBoxLayout, QWidget)
 
 from dialogs.batch_reorder_tags_dialog import BatchReorderTagsDialog
 from dialogs.find_and_replace_dialog import FindAndReplaceDialog
@@ -44,6 +44,8 @@ else:
 GITHUB_REPOSITORY_URL = 'https://github.com/jhc13/taggui'
 # The number of selected images shown in the overlay on the large image.
 MAX_OVERLAY_IMAGES = 12
+# The delay before the image list filter is applied after the text changes.
+IMAGE_LIST_FILTER_DELAY_MS = 150
 
 
 class MainWindow(QMainWindow):
@@ -54,6 +56,9 @@ class MainWindow(QMainWindow):
         # The path of the currently loaded directory. This is set later when a
         # directory is loaded.
         self.directory_path = None
+        # The text that is highlighted in the displayed tags. It is added to
+        # the image list filter as a clause that the user can modify.
+        self.tag_search_text = ''
         image_list_image_width = self.settings.value(
             'image_list_image_width',
             defaultValue=DEFAULT_SETTINGS['image_list_image_width'], type=int)
@@ -75,6 +80,7 @@ class MainWindow(QMainWindow):
         # everything has the correct font size.
         self.set_font_size()
         self.image_viewer = ImageViewer(self.proxy_image_list_model)
+        self.image_viewer.zoom.connect(self.zoom)
         # The git state of the dataset, used to show the caption changes.
         self.git_caption_state = GitCaptionState()
         # The overlay is updated after the current change is finished, so
@@ -83,7 +89,35 @@ class MainWindow(QMainWindow):
         self.image_info_timer.setSingleShot(True)
         self.image_info_timer.setInterval(0)
         self.image_info_timer.timeout.connect(self.update_image_info_overlay)
+        # The filter is applied after the user stops typing, so that the
+        # image list does not flicker on every keystroke.
+        self.filter_timer = QTimer(self)
+        self.filter_timer.setSingleShot(True)
+        self.filter_timer.setInterval(IMAGE_LIST_FILTER_DELAY_MS)
+        self.filter_timer.timeout.connect(self.apply_image_list_filter)
         self.create_central_widget()
+        self.toolbar = QToolBar('Main toolbar', self)
+        self.toolbar.setObjectName('Main toolbar')
+        self.toolbar.setFloatable(True)
+        self.toolbar.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.addToolBar(self.toolbar)
+        self.zoom_fit_best_action = QAction('Zoom to fit', self)
+        self.zoom_fit_best_action.setCheckable(True)
+        self.zoom_fit_best_action.setToolTip('Zoom to fit (Ctrl+wheel)')
+        self.toolbar.addAction(self.zoom_fit_best_action)
+        self.zoom_in_action = QAction('Zoom in', self)
+        self.zoom_in_action.setToolTip('Zoom in (Ctrl+wheel up)')
+        self.toolbar.addAction(self.zoom_in_action)
+        self.zoom_original_action = QAction('Original size', self)
+        self.zoom_original_action.setCheckable(True)
+        self.zoom_original_action.setToolTip(
+            'Original size (middle click)')
+        self.toolbar.addAction(self.zoom_original_action)
+        self.zoom_out_action = QAction('Zoom out', self)
+        self.zoom_out_action.setToolTip('Zoom out (Ctrl+wheel down)')
+        self.toolbar.addAction(self.zoom_out_action)
+        self.toolbar.addSeparator()
         self.image_list = ImageList(self.proxy_image_list_model,
                                     tag_separator, image_list_image_width)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
@@ -131,6 +165,7 @@ class MainWindow(QMainWindow):
         self.reload_directory_action.setDisabled(True)
         self.undo_action = QAction('Undo', parent=self)
         self.redo_action = QAction('Redo', parent=self)
+        self.toggle_toolbar_action = QAction('Toolbar', parent=self)
         self.toggle_image_list_action = QAction('Images', parent=self)
         self.toggle_image_tags_editor_action = QAction('Image Tags',
                                                        parent=self)
@@ -143,6 +178,7 @@ class MainWindow(QMainWindow):
                                            .selectionModel())
         self.image_list_model.image_list_selection_model = (
             self.image_list_selection_model)
+        self.connect_toolbar_signals()
         self.connect_image_list_signals()
         self.connect_image_tags_editor_signals()
         self.connect_all_tags_editor_signals()
@@ -243,6 +279,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(path.name)
         self.image_list_model.load_directory(path)
         self.image_list.filter_line_edit.clear()
+        self.apply_image_list_filter()
+        self.update_tag_highlighting('')
         self.all_tags_editor.filter_line_edit.clear()
         # Clear the current index first to make sure that the `currentChanged`
         # signal is emitted even if the image at the index is already selected.
@@ -304,18 +342,64 @@ class MainWindow(QMainWindow):
         # Save the filter text and the index of the selected image to restore
         # them after reloading the directory.
         filter_text = self.image_list.filter_line_edit.text()
+        search_text = self.tag_search_text
         select_index_key = ('image_index'
                             if self.proxy_image_list_model.filter is None
                             else 'filtered_image_index')
         select_index = self.settings.value(select_index_key, type=int) or 0
         self.load_directory(self.directory_path)
         self.image_list.filter_line_edit.setText(filter_text)
+        self.apply_image_list_filter()
+        self.update_tag_highlighting(search_text)
         # If the selected image index is out of bounds due to images being
         # deleted, select the last image.
         if select_index >= self.proxy_image_list_model.rowCount():
             select_index = self.proxy_image_list_model.rowCount() - 1
         self.image_list.list_view.setCurrentIndex(
             self.proxy_image_list_model.index(select_index, 0))
+
+    @Slot()
+    def show_tag_search_dialog(self):
+        """Ask for a text to search for within all tags."""
+        search_text, is_accepted = QInputDialog.getText(
+            self, 'Search in Tags',
+            'Text to search for in all tags (it is added to the image '
+            'filter):',
+            QLineEdit.EchoMode.Normal, self.tag_search_text)
+        if not is_accepted:
+            return
+        self.apply_tag_search(search_text)
+
+    @Slot(str)
+    def apply_tag_search(self, search_text: str):
+        """
+        Add the search text to the image filter as a clause that the user can
+        modify and highlight it in all displayed tags.
+        """
+        self.update_tag_highlighting(search_text)
+        self.image_list.filter_line_edit.set_search_clause(search_text)
+        self.apply_image_list_filter()
+
+    @Slot(str)
+    def update_tag_highlighting(self, search_text: str):
+        """Highlight the search text in all displayed tags."""
+        self.tag_search_text = search_text
+        self.image_list.set_highlight_text(search_text)
+        self.image_tags_editor.set_highlight_text(search_text)
+        self.all_tags_editor.set_highlight_text(search_text)
+
+    @Slot(float)
+    def zoom(self, factor: float):
+        """Updates the zoom actions to reflect the current zoom."""
+        if factor < 0:
+            self.zoom_fit_best_action.setChecked(True)
+            self.zoom_original_action.setChecked(False)
+        elif factor == 1.0:
+            self.zoom_fit_best_action.setChecked(False)
+            self.zoom_original_action.setChecked(True)
+        else:
+            self.zoom_fit_best_action.setChecked(False)
+            self.zoom_original_action.setChecked(False)
 
     @Slot()
     def show_settings_dialog(self):
@@ -396,6 +480,10 @@ class MainWindow(QMainWindow):
         self.redo_action.triggered.connect(self.image_list_model.redo)
         self.redo_action.setDisabled(True)
         edit_menu.addAction(self.redo_action)
+        search_tags_action = QAction('Search in Tags...', parent=self)
+        search_tags_action.setShortcut(QKeySequence('Ctrl+F'))
+        search_tags_action.triggered.connect(self.show_tag_search_dialog)
+        edit_menu.addAction(search_tags_action)
         find_and_replace_action = QAction('Find and Replace...', parent=self)
         find_and_replace_action.setShortcut(QKeySequence('Ctrl+R'))
         find_and_replace_action.triggered.connect(
@@ -420,11 +508,15 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(remove_empty_tags_action)
 
         view_menu = menu_bar.addMenu('View')
+        self.toggle_toolbar_action.setCheckable(True)
+        self.toggle_toolbar_action.setChecked(True)
         self.toggle_image_list_action.setCheckable(True)
         self.toggle_image_tags_editor_action.setCheckable(True)
         self.toggle_all_tags_editor_action.setCheckable(True)
         self.toggle_llm_tagger_action.setCheckable(True)
         self.toggle_utilities_action.setCheckable(True)
+        self.toggle_toolbar_action.triggered.connect(
+            lambda is_checked: self.toolbar.setVisible(is_checked))
         self.toggle_image_list_action.triggered.connect(
             lambda is_checked: self.image_list.setVisible(is_checked))
         self.toggle_image_tags_editor_action.triggered.connect(
@@ -435,6 +527,7 @@ class MainWindow(QMainWindow):
             lambda is_checked: self.llm_tagger.setVisible(is_checked))
         self.toggle_utilities_action.triggered.connect(
             lambda is_checked: self.utilities.setVisible(is_checked))
+        view_menu.addAction(self.toggle_toolbar_action)
         view_menu.addAction(self.toggle_image_list_action)
         view_menu.addAction(self.toggle_image_tags_editor_action)
         view_menu.addAction(self.toggle_all_tags_editor_action)
@@ -466,6 +559,12 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def set_image_list_filter(self):
+        """Schedules the filter to apply after the user pauses typing."""
+        self.filter_timer.start()
+
+    @Slot()
+    def apply_image_list_filter(self):
+        self.filter_timer.stop()
         filter_ = self.image_list.filter_line_edit.parse_filter_text()
         self.proxy_image_list_model.filter = filter_
         # Apply the new filter.
@@ -485,6 +584,13 @@ class MainWindow(QMainWindow):
             # Select the first image.
             self.image_list.list_view.setCurrentIndex(
                 self.proxy_image_list_model.index(0, 0))
+
+    @Slot()
+    def clear_image_list_filter(self):
+        """Clears the image list filter and the search highlighting."""
+        self.image_list.filter_line_edit.clear()
+        self.apply_image_list_filter()
+        self.update_tag_highlighting('')
 
     @Slot()
     def save_image_index(self, proxy_image_index: QModelIndex):
@@ -569,6 +675,19 @@ class MainWindow(QMainWindow):
         for entry, caption_path in zip(entries, caption_paths):
             entry.diff = diffs.get(caption_path)
         self.image_viewer.set_overlay_info(entries, hidden_count)
+
+    def connect_toolbar_signals(self):
+        self.zoom_fit_best_action.triggered.connect(
+            lambda: self.image_viewer.zoom_fit())
+        self.zoom_in_action.triggered.connect(
+            lambda: self.image_viewer.zoom_in())
+        self.zoom_original_action.triggered.connect(
+            lambda: self.image_viewer.zoom_original())
+        self.zoom_out_action.triggered.connect(
+            lambda: self.image_viewer.zoom_out())
+        self.toolbar.visibilityChanged.connect(
+            lambda: self.toggle_toolbar_action.setChecked(
+                self.toolbar.isVisible()))
 
     def connect_image_list_signals(self):
         self.image_list.filter_line_edit.textChanged.connect(
@@ -672,6 +791,7 @@ class MainWindow(QMainWindow):
                                 .replace('"', r'\"').replace("'", r"\'"))
         self.image_list.filter_line_edit.setText(
             f'tag:"{escaped_selected_tag}"')
+        self.apply_image_list_filter()
 
     @Slot(str)
     def add_tag_to_selected_images(self, tag: str):
@@ -681,11 +801,11 @@ class MainWindow(QMainWindow):
 
     def connect_all_tags_editor_signals(self):
         self.all_tags_editor.clear_filter_button.clicked.connect(
-            self.image_list.filter_line_edit.clear)
+            self.clear_image_list_filter)
         self.tag_counter_model.tags_renaming_requested.connect(
             self.image_list_model.rename_tags)
         self.tag_counter_model.tags_renaming_requested.connect(
-            self.image_list.filter_line_edit.clear)
+            self.clear_image_list_filter)
         self.all_tags_editor.all_tags_list.image_list_filter_requested.connect(
             self.set_image_list_filter_text)
         self.all_tags_editor.all_tags_list.tag_addition_requested.connect(
@@ -694,7 +814,7 @@ class MainWindow(QMainWindow):
             lambda tags, scope: self.image_list_model.delete_tags(
                 tags, scope=scope, use_regex=False))
         self.all_tags_editor.all_tags_list.tags_deletion_requested.connect(
-            self.image_list.filter_line_edit.clear)
+            self.clear_image_list_filter)
         self.all_tags_editor.all_tags_list.tag_rename_requested.connect(
             lambda old_tags, new_tag, scope: self.image_list_model.rename_tags(
                 old_tags, new_tag, scope=scope, use_regex=False))
