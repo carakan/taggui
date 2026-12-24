@@ -155,6 +155,10 @@ class ImageViewer(QWidget):
         event_type = event.type()
         if watched is self.image_label and event_type == QEvent.Type.Resize:
             self.position_overlay()
+        elif event_type == QEvent.Type.MouseButtonDblClick:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.reset_view()
+                return True
         elif event_type == QEvent.Type.MouseButtonPress:
             if (watched is self.image_label
                     and self.handle_overlay_click(
@@ -301,6 +305,47 @@ class ImageViewer(QWidget):
             return
         self.image_label.zoom_fit()
         self.zoom_emit()
+
+    @Slot()
+    def reset_view(self):
+        """Reset the zoom to fit and scroll the image to the start."""
+        if not self.has_image():
+            return
+        self.zoom_fit()
+        self.scroll_area.horizontalScrollBar().setValue(0)
+        self.scroll_area.verticalScrollBar().setValue(0)
+
+    def _pan(self, horizontal_steps: int, vertical_steps: int):
+        """Scroll the zoomed image by a fifth of the viewport.
+
+        Has no effect when the image fits, because the scroll bars have no
+        range to move through.
+        """
+        viewport_size = self.scroll_area.viewport().size()
+        horizontal_step = max(1, viewport_size.width() // 5)
+        vertical_step = max(1, viewport_size.height() // 5)
+        horizontal_bar = self.scroll_area.horizontalScrollBar()
+        vertical_bar = self.scroll_area.verticalScrollBar()
+        horizontal_bar.setValue(
+            horizontal_bar.value() + horizontal_steps * horizontal_step)
+        vertical_bar.setValue(
+            vertical_bar.value() + vertical_steps * vertical_step)
+
+    @Slot()
+    def pan_left(self):
+        self._pan(-1, 0)
+
+    @Slot()
+    def pan_right(self):
+        self._pan(1, 0)
+
+    @Slot()
+    def pan_up(self):
+        self._pan(0, -1)
+
+    @Slot()
+    def pan_down(self):
+        self._pan(0, 1)
 
     def zoom_by(self, scale: float, center_pos: QPointF | None = None):
         if not self.has_image():

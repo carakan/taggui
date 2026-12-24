@@ -11,3 +11,14 @@ class AllTagsSortBy(str, Enum):
 class SortOrder(str, Enum):
     ASCENDING = 'Ascending'
     DESCENDING = 'Descending'
+
+
+class ImageListSortBy(str, Enum):
+    PATH = 'Path'
+    NAME = 'Name'
+    MODIFIED_TIME = 'Modified time'
+    CREATED_TIME = 'Created time'
+    FILE_SIZE = 'File size'
+    RESOLUTION = 'Image resolution'
+    TAG_COUNT = 'Tag count'
+    TOKEN_COUNT = 'Token count'

@@ -421,10 +421,14 @@ You can nest parentheses and operators to create arbitrarily complex filters.
 - Search for text in all tags: `Ctrl`+`F`
 - Zoom the image: `Ctrl`/`Cmd`+mouse wheel, pinch, or the toolbar
   (plain wheel scrolls, drag to pan)
+- Reset the zoom to fit: `Ctrl`+`0` or double-click the image
+- Zoom in / out: `Ctrl`+`+` / `Ctrl`+`-`
+- Pan the zoomed image: `Alt`+arrow keys
 - Toggle the image between original size and fit: middle click
 
-### Images pane
+ ### Images pane
 
+- Sort the images: `Sort by` and the sort order box above the image list
 - First / last image: `Home` / `End`
 - Select multiple images: Hold `Ctrl` or `Shift` and click the images
 - Select all images: `Ctrl`+`A`

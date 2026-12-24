@@ -13,6 +13,7 @@ from PySide6.QtCore import (QAbstractListModel, QMimeData, QModelIndex, QSize,
 from PySide6.QtGui import QIcon, QImageReader, QPixmap
 from PySide6.QtWidgets import QMessageBox
 
+from utils.enums import ImageListSortBy, SortOrder
 from utils.image import Image
 from utils.settings import DEFAULT_SETTINGS, get_settings
 from utils.utils import get_confirmation_dialog_reply, pluralize
@@ -50,10 +51,12 @@ class Scope(str, Enum):
 class ImageListModel(QAbstractListModel):
     update_undo_and_redo_actions_requested = Signal()
 
-    def __init__(self, image_list_image_width: int, tag_separator: str):
+    def __init__(self, image_list_image_width: int, tag_separator: str,
+                 tokenizer=None):
         super().__init__()
         self.image_list_image_width = image_list_image_width
         self.tag_separator = tag_separator
+        self.tokenizer = tokenizer
         self.images: list[Image] = []
         self.undo_stack = deque(maxlen=UNDO_STACK_SIZE)
         self.redo_stack = []
@@ -117,6 +120,81 @@ class ImageListModel(QAbstractListModel):
             # Scale the dimensions to the image width.
             return QSize(self.image_list_image_width,
                          int(self.image_list_image_width * height / width))
+
+    def _build_sort_key(self, sort_by: str, sort_order: str,
+                        images: list[Image] = ()):
+        """Return (key_func, reverse) for sorting a list of Image objects.
+
+        `images` are the ones that will be sorted, so their token counts can
+        be computed together up front."""
+        sort_by = (sort_by.value if isinstance(sort_by, ImageListSortBy)
+                   else sort_by)
+        sort_order = (sort_order.value if isinstance(sort_order, SortOrder)
+                      else sort_order)
+        reverse = (sort_order == SortOrder.DESCENDING.value)
+        file_stat_by_path = {}
+        if sort_by == ImageListSortBy.TOKEN_COUNT.value and self.tokenizer:
+            self.tokenizer.cache_token_counts(
+                self.tag_separator.join(image.tags) for image in images)
+
+        def get_file_stat(image: Image):
+            file_stat = file_stat_by_path.get(image.path)
+            if file_stat is not None:
+                return file_stat
+            try:
+                file_stat = image.path.stat()
+            except OSError:
+                file_stat = None
+            file_stat_by_path[image.path] = file_stat
+            return file_stat
+
+        def get_sort_key(image: Image):
+            if sort_by == ImageListSortBy.PATH.value:
+                primary_sort = str(image.path).casefold()
+            elif sort_by == ImageListSortBy.NAME.value:
+                primary_sort = image.path.name.casefold()
+            elif sort_by == ImageListSortBy.MODIFIED_TIME.value:
+                file_stat = get_file_stat(image)
+                primary_sort = file_stat.st_mtime if file_stat else 0.0
+            elif sort_by == ImageListSortBy.CREATED_TIME.value:
+                file_stat = get_file_stat(image)
+                primary_sort = file_stat.st_ctime if file_stat else 0.0
+            elif sort_by == ImageListSortBy.FILE_SIZE.value:
+                file_stat = get_file_stat(image)
+                primary_sort = file_stat.st_size if file_stat else 0
+            elif sort_by == ImageListSortBy.RESOLUTION.value:
+                if image.dimensions:
+                    width, height = image.dimensions
+                    primary_sort = width * height
+                else:
+                    primary_sort = 0
+            elif sort_by == ImageListSortBy.TAG_COUNT.value:
+                primary_sort = len(image.tags)
+            elif sort_by == ImageListSortBy.TOKEN_COUNT.value:
+                if self.tokenizer is None:
+                    primary_sort = 0
+                else:
+                    primary_sort = self.tokenizer.count_tokens(
+                        self.tag_separator.join(image.tags))
+            else:
+                primary_sort = str(image.path).casefold()
+            return primary_sort, str(image.path).casefold()
+
+        return get_sort_key, reverse
+
+    def sort_images(self, sort_by: str, sort_order: str):
+        """Sort the images and reset the model when the order changes."""
+        if len(self.images) <= 1:
+            return
+        get_sort_key, reverse = self._build_sort_key(sort_by, sort_order,
+                                                     self.images)
+        sorted_images = sorted(self.images, key=get_sort_key, reverse=reverse)
+        if ([image.path for image in sorted_images]
+                == [image.path for image in self.images]):
+            return
+        self.beginResetModel()
+        self.images = sorted_images
+        self.endResetModel()
 
     def load_directory(self, directory_path: Path):
         self.beginResetModel()

@@ -20,7 +20,9 @@ from pyparsing import (CaselessKeyword, CaselessLiteral, Group, OpAssoc,
 
 from models.proxy_image_list_model import ProxyImageListModel
 from utils.big_widgets import TallPushButton
+from utils.enums import ImageListSortBy, SortOrder
 from utils.image import Image
+from utils.right_click_mixin import RightClickKeepsCurrentMixin
 from utils.settings import get_settings
 from utils.settings_widgets import SettingsComboBox
 from utils.text_highlight import (draw_highlighted_text,
@@ -190,7 +192,7 @@ class ImageDelegate(QStyledItemDelegate):
             first_highlight_line=first_highlight_line)
 
 
-class ImageListView(QListView):
+class ImageListView(RightClickKeepsCurrentMixin, QListView):
     tags_paste_requested = Signal(list, list)
     directory_reload_requested = Signal()
     # The images that were selected when the action was triggered.
@@ -507,6 +509,19 @@ class ImageList(QDockWidget):
         selection_mode_layout.addWidget(selection_mode_label)
         selection_mode_layout.addWidget(self.selection_mode_combo_box,
                                         stretch=1)
+        sort_layout = QHBoxLayout()
+        sort_label = QLabel('Sort by')
+        self.sort_by_combo_box = SettingsComboBox(
+            key='image_list_sort_by', default=ImageListSortBy.PATH.value)
+        self.sort_by_combo_box.addItems(
+            [sort_by.value for sort_by in ImageListSortBy])
+        self.sort_order_combo_box = SettingsComboBox(
+            key='image_list_sort_order', default=SortOrder.ASCENDING.value)
+        self.sort_order_combo_box.addItems(
+            [sort_order.value for sort_order in SortOrder])
+        sort_layout.addWidget(sort_label)
+        sort_layout.addWidget(self.sort_by_combo_box, stretch=1)
+        sort_layout.addWidget(self.sort_order_combo_box, stretch=1)
         self.list_view = ImageListView(self, proxy_image_list_model,
                                        tag_separator, image_width)
         self.send_to_tagger_button = TallPushButton('Send to AI Tagger')
@@ -519,6 +534,7 @@ class ImageList(QDockWidget):
         layout = QVBoxLayout(container)
         layout.addWidget(self.filter_line_edit)
         layout.addLayout(selection_mode_layout)
+        layout.addLayout(sort_layout)
         layout.addWidget(self.list_view)
         layout.addWidget(self.image_index_label)
         layout.addWidget(self.send_to_tagger_button)
@@ -527,8 +543,56 @@ class ImageList(QDockWidget):
         self.selection_mode_combo_box.currentTextChanged.connect(
             self.set_selection_mode)
         self.set_selection_mode(self.selection_mode_combo_box.currentText())
+        self.sort_by_combo_box.currentTextChanged.connect(
+            lambda _: self.apply_current_sort())
+        self.sort_order_combo_box.currentTextChanged.connect(
+            lambda _: self.apply_current_sort())
         self.list_view.selectionModel().selectionChanged.connect(
             self.update_send_to_tagger_button)
+
+    def apply_current_sort(self):
+        """Sorts the images and keeps the current and selected images."""
+        current_image_path = None
+        current_index = self.list_view.currentIndex()
+        if current_index.isValid():
+            current_image: Image = current_index.data(
+                Qt.ItemDataRole.UserRole)
+            if current_image is not None:
+                current_image_path = current_image.path
+        selected_paths = set()
+        for index in self.list_view.selectedIndexes():
+            image: Image = index.data(Qt.ItemDataRole.UserRole)
+            if image is not None:
+                selected_paths.add(image.path)
+        sort_by = self.sort_by_combo_box.currentText()
+        sort_order = self.sort_order_combo_box.currentText()
+        source_model = self.proxy_image_list_model.sourceModel()
+        source_model.sort_images(sort_by, sort_order)
+        if current_image_path is None:
+            return
+        current_index = None
+        selection = QItemSelection()
+        for proxy_row in range(self.proxy_image_list_model.rowCount()):
+            proxy_index = self.proxy_image_list_model.index(proxy_row, 0)
+            image: Image = proxy_index.data(Qt.ItemDataRole.UserRole)
+            if image is None:
+                continue
+            if image.path == current_image_path:
+                current_index = proxy_index
+            if image.path in selected_paths:
+                selection.select(proxy_index, proxy_index)
+        if current_index is None:
+            return
+        selection_model = self.list_view.selectionModel()
+        selection_model.setCurrentIndex(
+            current_index, QItemSelectionModel.SelectionFlag.NoUpdate)
+        if selected_paths:
+            selection_model.select(
+                selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        else:
+            selection_model.select(
+                current_index,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
     @Slot()
     def update_send_to_tagger_button(self):

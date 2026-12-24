@@ -14,6 +14,7 @@ from models.proxy_tag_counter_model import ProxyTagCounterModel
 from models.tag_counter_model import TagCounterModel
 from utils.big_widgets import TallPushButton
 from utils.enums import AllTagsSortBy, SortOrder
+from utils.right_click_mixin import RightClickKeepsCurrentMixin
 from utils.settings_widgets import SettingsComboBox
 from utils.text_edit_item_delegate import TextEditItemDelegate
 from utils.utils import get_confirmation_dialog_reply, list_with_and, pluralize
@@ -32,7 +33,7 @@ class ClickAction(str, Enum):
     ADD_TO_SELECTED = 'Add tag to selected images'
 
 
-class AllTagsList(QListView):
+class AllTagsList(RightClickKeepsCurrentMixin, QListView):
     image_list_filter_requested = Signal(str)
     tag_addition_requested = Signal(str)
     tags_deletion_requested = Signal(list, str)
@@ -46,6 +47,9 @@ class AllTagsList(QListView):
         self.delegate = TextEditItemDelegate(self)
         self.setItemDelegate(self.delegate)
         self.setWordWrap(True)
+        # Set while the app itself clears the selection, so that it does not
+        # count as the user deselecting the last tag.
+        self.suppress_filter_on_selection_change = False
         # `selectionChanged` must be used and not `currentChanged` because
         # `currentChanged` is not emitted when the same tag is deselected and
         # selected again.
@@ -156,6 +160,8 @@ class AllTagsList(QListView):
         self.delete_selected_tags(Scope.ALL_IMAGES)
 
     def handle_selection_change(self, selected: QItemSelection, _):
+        if self.suppress_filter_on_selection_change:
+            return
         click_action = (self.all_tags_editor.click_action_combo_box
                         .currentText())
         if click_action != ClickAction.FILTER_IMAGES:

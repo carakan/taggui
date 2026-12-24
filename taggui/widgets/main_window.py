@@ -1,12 +1,14 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QKeyCombination, QModelIndex, QTimer, QUrl, Qt, Slot
+from PySide6.QtCore import (QEvent, QKeyCombination, QModelIndex, QTimer, QUrl,
+                            Qt, Slot)
 from PySide6.QtGui import (QAction, QCloseEvent, QDesktopServices, QIcon,
                            QKeySequence, QShortcut)
-from PySide6.QtWidgets import (QApplication, QFileDialog, QInputDialog,
-                               QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QStackedWidget, QToolBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog,
+                               QInputDialog, QLineEdit, QMainWindow, QMenu,
+                               QMessageBox, QStackedWidget, QToolBar,
+                               QVBoxLayout, QWidget)
 
 from dialogs.batch_reorder_tags_dialog import BatchReorderTagsDialog
 from dialogs.find_and_replace_dialog import FindAndReplaceDialog
@@ -59,13 +61,30 @@ class MainWindow(QMainWindow):
         # The text that is highlighted in the displayed tags. It is added to
         # the image list filter as a clause that the user can modify.
         self.tag_search_text = ''
+        # Remember the panel (dock) layout separately for the "expanded"
+        # (maximized / full screen) and the "normal" window, because Qt only
+        # stores one layout for both modes.
+        self._expanded_dock_state = None
+        self._normal_dock_state = None
+        self._dock_state_tracking_ready = False
+        self._suppress_dock_snapshot = False
+        self._pending_dock_restore = None
+        self._dock_state_snapshot_timer = QTimer(self)
+        self._dock_state_snapshot_timer.setSingleShot(True)
+        self._dock_state_snapshot_timer.setInterval(300)
+        self._dock_state_snapshot_timer.timeout.connect(
+            self._snapshot_current_dock_state)
+        self._dock_settle_timer = QTimer(self)
+        self._dock_settle_timer.setSingleShot(True)
+        self._dock_settle_timer.setInterval(150)
+        self._dock_settle_timer.timeout.connect(self._on_window_settled)
         image_list_image_width = self.settings.value(
             'image_list_image_width',
             defaultValue=DEFAULT_SETTINGS['image_list_image_width'], type=int)
         tag_separator = get_tag_separator()
-        self.image_list_model = ImageListModel(image_list_image_width,
-                                               tag_separator)
         tokenizer = TokenCounter()
+        self.image_list_model = ImageListModel(image_list_image_width,
+                                               tag_separator, tokenizer)
         self.proxy_image_list_model = ProxyImageListModel(
             self.image_list_model, tokenizer, tag_separator)
         self.image_list_model.proxy_image_list_model = (
@@ -161,6 +180,9 @@ class MainWindow(QMainWindow):
                           self.all_tags_editor],
                          [int(image_list_image_width * 2.5)] * 3,
                          Qt.Orientation.Horizontal)
+        # Record deliberate panel-splitter drags.
+        for dock in self.get_dock_widgets():
+            dock.installEventFilter(self)
         # Disable some widgets until a directory is loaded.
         self.image_tags_editor.tag_input_box.setDisabled(True)
         self.llm_tagger.start_cancel_button.setDisabled(True)
@@ -246,14 +268,126 @@ class MainWindow(QMainWindow):
             QKeySequence('Ctrl+J'), self)
         jump_to_first_untagged_image_shortcut.activated.connect(
             self.image_list.jump_to_first_untagged_image)
+        reset_image_zoom_shortcut = QShortcut(QKeySequence('Ctrl+0'), self)
+        reset_image_zoom_shortcut.activated.connect(
+            self.image_viewer.reset_view)
+        zoom_in_shortcut = QShortcut(QKeySequence('Ctrl++'), self)
+        zoom_in_shortcut.activated.connect(self.image_viewer.zoom_in)
+        zoom_out_shortcut = QShortcut(QKeySequence('Ctrl+-'), self)
+        zoom_out_shortcut.activated.connect(self.image_viewer.zoom_out)
+        pan_image_left_shortcut = QShortcut(QKeySequence('Alt+Left'), self)
+        pan_image_left_shortcut.activated.connect(
+            self.image_viewer.pan_left)
+        pan_image_right_shortcut = QShortcut(QKeySequence('Alt+Right'), self)
+        pan_image_right_shortcut.activated.connect(
+            self.image_viewer.pan_right)
+        pan_image_up_shortcut = QShortcut(QKeySequence('Alt+Up'), self)
+        pan_image_up_shortcut.activated.connect(self.image_viewer.pan_up)
+        pan_image_down_shortcut = QShortcut(QKeySequence('Alt+Down'), self)
+        pan_image_down_shortcut.activated.connect(self.image_viewer.pan_down)
         self.restore()
+        self._seed_dock_states()
         self.image_tags_editor.tag_input_box.setFocus()
+
+    def get_dock_widgets(self) -> list[QDockWidget]:
+        return [self.image_list, self.image_tags_editor,
+                self.all_tags_editor, self.llm_tagger, self.utilities]
 
     def closeEvent(self, event: QCloseEvent):
         """Save the window geometry and state before closing."""
         self.settings.setValue('geometry', self.saveGeometry())
-        self.settings.setValue('window_state', self.saveState())
+        current_state = self.saveState()
+        self.settings.setValue('window_state', current_state)
+        # Keep the current mode's cached per-mode layout in sync with what is
+        # on screen and persist both layouts.
+        if self.isMaximized() or self.isFullScreen():
+            self._expanded_dock_state = current_state
+        else:
+            self._normal_dock_state = current_state
+        if self._expanded_dock_state:
+            self.settings.setValue('expanded_dock_state',
+                                   self._expanded_dock_state)
+        if self._normal_dock_state:
+            self.settings.setValue('normal_dock_state',
+                                   self._normal_dock_state)
         super().closeEvent(event)
+
+    @staticmethod
+    def _window_state_is_expanded(states) -> bool:
+        """Whether the given window state is maximized or full screen."""
+        return bool(states & (Qt.WindowState.WindowMaximized
+                              | Qt.WindowState.WindowFullScreen))
+
+    def changeEvent(self, event: QEvent):
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._handle_window_state_change(event)
+        super().changeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A resize of the main window makes Qt rescale the docks, which is
+        # not a deliberate panel layout change, so pause the snapshots.
+        if self._dock_state_tracking_ready:
+            self._suppress_dock_snapshot = True
+            self._dock_settle_timer.start()
+
+    def eventFilter(self, obj, event):
+        # A splitter drag resizes the docks but not the main window, so it
+        # does not reach resizeEvent and is captured here.
+        if (self._dock_state_tracking_ready
+                and not self._suppress_dock_snapshot
+                and event.type() == QEvent.Type.Resize
+                and isinstance(obj, QDockWidget)
+                and obj in self.get_dock_widgets()):
+            self._dock_state_snapshot_timer.start()
+        return super().eventFilter(obj, event)
+
+    def _handle_window_state_change(self, event):
+        """Queue the panel layout of the mode the window enters."""
+        if not self._dock_state_tracking_ready or self.isMinimized():
+            return
+        was_expanded = self._window_state_is_expanded(event.oldState())
+        is_expanded = self.isMaximized() or self.isFullScreen()
+        if was_expanded == is_expanded:
+            return
+        target_state = (self._expanded_dock_state if is_expanded
+                        else self._normal_dock_state)
+        self._pending_dock_restore = (target_state, is_expanded)
+        self._suppress_dock_snapshot = True
+        self._dock_settle_timer.start()
+
+    def _on_window_settled(self):
+        pending = self._pending_dock_restore
+        self._pending_dock_restore = None
+        if pending is not None:
+            state, expected_expanded = pending
+            is_expanded = self.isMaximized() or self.isFullScreen()
+            if state and is_expanded == expected_expanded:
+                self.restoreState(state)
+        QTimer.singleShot(
+            0, lambda: setattr(self, '_suppress_dock_snapshot', False))
+
+    def _snapshot_current_dock_state(self):
+        if not self._dock_state_tracking_ready or self._suppress_dock_snapshot:
+            return
+        current_state = self.saveState()
+        if self.isMaximized() or self.isFullScreen():
+            self._expanded_dock_state = current_state
+        else:
+            self._normal_dock_state = current_state
+
+    def _seed_dock_states(self):
+        """Load the saved per-mode panel layouts and start tracking."""
+        expanded = self.settings.value('expanded_dock_state', type=bytes)
+        normal = self.settings.value('normal_dock_state', type=bytes)
+        self._expanded_dock_state = expanded or None
+        self._normal_dock_state = normal or None
+        current_state = self.saveState()
+        if self.isMaximized() or self.isFullScreen():
+            self._expanded_dock_state = current_state
+        else:
+            self._normal_dock_state = current_state
+        self._dock_state_tracking_ready = True
 
     def set_font_size(self):
         font = self.app.font()
@@ -281,6 +415,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue('directory_path', str(self.directory_path))
         self.setWindowTitle(path.name)
         self.image_list_model.load_directory(path)
+        self.image_list.apply_current_sort()
         self.image_list.filter_line_edit.clear()
         self.apply_image_list_filter()
         self.update_tag_highlighting('')
@@ -573,11 +708,17 @@ class MainWindow(QMainWindow):
         # Apply the new filter.
         self.proxy_image_list_model.invalidateFilter()
         if filter_ is None:
-            all_tags_list_selection_model = (self.all_tags_editor
-                                             .all_tags_list.selectionModel())
-            all_tags_list_selection_model.clearSelection()
-            # Clear the current index.
-            self.all_tags_editor.all_tags_list.setCurrentIndex(QModelIndex())
+            all_tags_list = self.all_tags_editor.all_tags_list
+            # Clearing the All Tags selection here must not count as the user
+            # deselecting the last tag, which would clear the filter text the
+            # user is typing (an unfinished filter is briefly invalid).
+            all_tags_list.suppress_filter_on_selection_change = True
+            try:
+                all_tags_list.selectionModel().clearSelection()
+                # Clear the current index.
+                all_tags_list.setCurrentIndex(QModelIndex())
+            finally:
+                all_tags_list.suppress_filter_on_selection_change = False
             # Select the previously selected image in the unfiltered image
             # list.
             select_index = self.settings.value('image_index', type=int) or 0
